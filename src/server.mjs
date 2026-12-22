@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 import { openDb, now } from "./db.mjs";
 import * as auth from "./auth.mjs";
 import { normalizeProfile, defaultProfile, describeProfile } from "./profile.mjs";
-import { evaluate, detectEmployment } from "./eligibility.mjs";
-import { parseLocation } from "./geo.mjs";
+import { evaluate } from "./eligibility.mjs";
+import * as store from "./store.mjs";
+import { howToStart } from "./mcp-stdio.mjs";
 import { matchUser, seedBoards, disabledFeeds, feedNames } from "./sweep.mjs";
 import { ADAPTERS } from "./sources/index.mjs";
 import { rankCvs, textFromUpload } from "./cv.mjs";
@@ -24,11 +25,8 @@ import { countryList } from "./geo.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(here, "..", "public");
-const STATUSES = ["Found", "Ready to send", "Applied", "Replied", "Interviewing", "Offer", "Rejected", "Withdrawn"];
+const { STATUSES, today, cap, J, modeOf, typeOf } = store;
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".ico": "image/x-icon" };
-const today = () => new Date().toISOString().slice(0, 10);
-const cap = (v, n) => String(v ?? "").slice(0, n);
-const J = (v, d) => { try { return v ? JSON.parse(v) : d; } catch { return d; } };
 
 export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
   seedBoards(db);
@@ -42,7 +40,6 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
   // block cross-site writes: the Origin header, when present, must match the Host
   const sameOrigin = req => { const o = req.headers.origin; if (!o) return true; try { return new URL(o).host === req.headers.host; } catch { return false; } };
 
-  const jobFor = (userId, id) => db.prepare("SELECT j.*, uj.track, uj.cv FROM user_jobs uj JOIN jobs j ON j.id = uj.job_id WHERE uj.user_id = ? AND uj.job_id = ?").get(userId, +id);
   let sweeping = false;
 
   function aiConfigFor(userId) {
@@ -64,39 +61,8 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
       lastSweep: last ? JSON.parse(last.v) : null, sweeping, hasToken: !!getSetting(db, userId, "api_token") };
   }
 
-  // labels shown on tracker cards and used by its filters
-  const MODE = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
-  const TYPE = { full_time: "Full-time", part_time: "Part-time", internship: "Internship", contract: "Contract", freelance: "Freelance" };
-  const modeOf = (location, remote) => MODE[parseLocation(location, { remote }).mode] || "";
-  const typeOf = job => TYPE[detectEmployment(job).value] || "";
   const appRow = r => r && ({ ...r, top: !!r.top, easy: !!r.easy });
   const ownApp = (userId, id) => db.prepare("SELECT * FROM applications WHERE id = ? AND user_id = ?").get(Number(id), userId);
-
-  function feed(userId, q) {
-    const v = q.get("verdict"), st = q.get("state") || "new";
-    const where = ["uj.user_id = ?"], args = [userId];
-    if (st !== "all") { where.push("uj.state = ?"); args.push(st); }
-    if (v === "fit" || v === "check") { where.push("uj.verdict = ?"); args.push(v); }
-    const limit = Math.min(Math.max(+q.get("limit") || 40, 1), 100), offset = Math.max(+q.get("offset") || 0, 0);
-    const rows = db.prepare(`SELECT uj.job_id AS id, uj.verdict, uj.score, uj.reasons_json, uj.track, uj.cv, uj.state, j.company, j.title, j.location, j.url, j.source, j.posted_at, j.first_seen, j.salary_json
-      FROM user_jobs uj JOIN jobs j ON j.id = uj.job_id WHERE ${where.join(" AND ")} ORDER BY (uj.verdict = 'fit') DESC, uj.score DESC, COALESCE(j.posted_at, j.first_seen) DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
-    const total = db.prepare(`SELECT COUNT(*) n FROM user_jobs uj WHERE ${where.join(" AND ")}`).get(...args).n;
-    const ms = total === 0 ? getSetting(db, userId, "match_stats") : null;
-    return { total, explain: ms ? JSON.parse(ms) : null, jobs: rows.map(r => ({ id: r.id, verdict: r.verdict, score: r.score, reasons: JSON.parse(r.reasons_json), track: r.track, cv: r.cv, state: r.state, company: r.company, title: r.title, location: r.location, url: r.url, source: r.source, posted_at: r.posted_at || r.first_seen, salary: r.salary_json ? JSON.parse(r.salary_json) : null })) };
-  }
-
-  function insights(userId) {
-    const apps = db.prepare("SELECT * FROM applications WHERE user_id = ?").all(userId);
-    const byStatus = Object.fromEntries(STATUSES.map(s => [s, 0])); apps.forEach(a => { byStatus[a.status] = (byStatus[a.status] || 0) + 1; });
-    const sent = apps.filter(a => ["Applied", "Replied", "Interviewing", "Offer", "Rejected"].includes(a.status));
-    const answered = sent.filter(a => ["Replied", "Interviewing", "Offer", "Rejected"].includes(a.status));
-    const byCv = {}; for (const a of sent) { const k = a.cv || "(no CV set)"; (byCv[k] ||= { sent: 0, answered: 0, interviews: 0 }); byCv[k].sent++; if (["Replied", "Interviewing", "Offer", "Rejected"].includes(a.status)) byCv[k].answered++; if (["Interviewing", "Offer"].includes(a.status)) byCv[k].interviews++; }
-    const gaps = db.prepare(`SELECT a.date_applied d, MIN(m.ts) t FROM applications a JOIN messages m ON m.application_id = a.id AND m.dir = 'in' WHERE a.user_id = ? AND a.date_applied != '' GROUP BY a.id`).all(userId)
-      .map(r => (Date.parse(r.t) - Date.parse(r.d)) / 864e5).filter(x => x >= 0).sort((a, b) => a - b);
-    const feedCounts = db.prepare("SELECT verdict, COUNT(*) n FROM user_jobs WHERE user_id = ? AND state = 'new' GROUP BY verdict").all(userId);
-    return { total: apps.length, byStatus, sent: sent.length, answered: answered.length, responseRate: sent.length ? Math.round(100 * answered.length / sent.length) : null,
-      medianDaysToReply: gaps.length ? Math.round(gaps[Math.floor(gaps.length / 2)] * 10) / 10 : null, byCv, newFit: feedCounts.find(f => f.verdict === "fit")?.n || 0, newCheck: feedCounts.find(f => f.verdict === "check")?.n || 0 };
-  }
 
   // ---- browser extension: a personal access token instead of a cookie, and only these three routes
   const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type", "access-control-allow-methods": "GET, POST, OPTIONS" };
@@ -131,7 +97,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
       const urls = new Set(have.map(h => h.url).filter(Boolean)), keys = new Set(have.map(h => h.c + "|" + h.r));
       const ins = db.prepare("INSERT INTO applications (user_id, company, role, url, status, cv, notes, salary, location, mode, type, source, top, easy, added, updated) VALUES (?, ?, ?, ?, 'Found', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       let added = 0, skipped = 0, invalid = 0; const t = now();
-      db.exec("BEGIN");
+      db.exec("BEGIN IMMEDIATE");
       try {
         for (const j of list) {
           const company = cap(j.company, 120).trim(), role = cap(j.role || j.title, 160).trim(), url = /^https?:\/\//i.test(j.url || "") ? cap(j.url, 600) : "";
@@ -183,22 +149,14 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
       return sendJson(res, 200, { profile, described: describeProfile(profile), stats });
     }
     if (p === "/api/rematch" && method === "POST") return sendJson(res, 200, { stats: matchUser(db, user.id) });
-    if (p === "/api/feed" && method === "GET") return sendJson(res, 200, feed(user.id, url.searchParams));
+    if (p === "/api/feed" && method === "GET") return sendJson(res, 200, store.feed(db, user.id, Object.fromEntries(url.searchParams)));
     if ((m = p.match(/^\/api\/feed\/(\d+)\/state$/)) && method === "POST") {
       if (!["new", "saved", "dismissed"].includes(body.state)) throw auth.httpErr(400, "Unknown state.");
       db.prepare("UPDATE user_jobs SET state = ? WHERE user_id = ? AND job_id = ?").run(body.state, user.id, +m[1]);
       return sendJson(res, 200, { ok: true });
     }
     if ((m = p.match(/^\/api\/feed\/(\d+)\/track$/)) && method === "POST") {
-      const r = db.prepare("SELECT j.*, uj.cv FROM user_jobs uj JOIN jobs j ON j.id = uj.job_id WHERE uj.user_id = ? AND uj.job_id = ?").get(user.id, +m[1]);
-      if (!r) throw auth.httpErr(404, "Job not found.");
-      const dup = db.prepare("SELECT id FROM applications WHERE user_id = ? AND job_id = ?").get(user.id, r.id);
-      if (dup) return sendJson(res, 200, { id: dup.id, existing: true });
-      const sal = r.salary_json ? JSON.parse(r.salary_json) : null, t = now();
-      const id = db.prepare(`INSERT INTO applications (user_id, job_id, company, role, url, status, cv, location, mode, type, source, salary, added, updated) VALUES (?, ?, ?, ?, ?, 'Found', ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(user.id, r.id, r.company, r.title, r.url, r.cv || "", r.location, modeOf(r.location, r.remote == null ? null : !!r.remote), typeOf({ title: r.title, description: r.description, employment: r.employment }), r.source, sal ? `${sal.min ?? ""}-${sal.max ?? ""} ${sal.currency || ""}/${sal.period || "year"}` : "", t, t).lastInsertRowid;
-      db.prepare("UPDATE user_jobs SET state = 'saved' WHERE user_id = ? AND job_id = ?").run(user.id, r.id);
-      return sendJson(res, 201, { id: Number(id) });
+      const t = store.trackJob(db, user.id, m[1]); return sendJson(res, t.existing ? 200 : 201, t);
     }
 
     if (p === "/api/applications" && method === "GET") {
@@ -211,10 +169,11 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
       if (!STATUSES.includes(body.status)) throw auth.httpErr(400, "Unknown status.");
       const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(Number.isInteger).slice(0, 1000);
       const up = db.prepare("UPDATE applications SET status = ?, updated = ?, date_applied = CASE WHEN ? = 'Applied' AND date_applied = '' THEN ? ELSE date_applied END WHERE id = ? AND user_id = ?");
-      let n = 0; db.exec("BEGIN");
+      let n = 0; db.exec("BEGIN IMMEDIATE");
       try { for (const id of ids) n += Number(up.run(body.status, now(), body.status, today(), id, user.id).changes); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       return sendJson(res, 200, { updated: n });
     }
+    if (p === "/api/connector" && method === "GET") return sendJson(res, 200, howToStart(path.join(here, "mcp.mjs"), db, { account: user.email, resolve: path.resolve }));
     if (p === "/api/views" && method === "GET") { const v = getSetting(db, user.id, "views"); return sendJson(res, 200, { views: v ? JSON.parse(v) : {} }); }
     if (p === "/api/views" && method === "PUT") {
       const views = {}; for (const [k, v] of Object.entries(body.views || {}).slice(0, 30)) if (v && typeof v === "object") views[cap(k, 60)] = v;
@@ -232,7 +191,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
       const a = ownApp(user.id, m[1]); if (!a) throw auth.httpErr(404, "Not found.");
       if (method === "PATCH") {
         const set = [], args = [];
-        const text = { company: 120, role: 160, cv: 80, notes: 4000, salary: 80, location: 120, mode: 30, type: 30, source: 80 };
+        const text = { company: 120, role: 160, cv: 80, notes: 4000, salary: 80, location: 120, mode: 30, type: 30, source: 80, letter: 6000 };
         for (const [k, n] of Object.entries(text)) if (k in body) { set.push(`${k} = ?`); args.push(cap(body[k], n)); }
         if ("url" in body) { set.push("url = ?"); args.push(/^https?:\/\//i.test(body.url || "") ? cap(body.url, 600) : ""); }
         for (const k of ["top", "easy"]) if (k in body) { set.push(`${k} = ?`); args.push(body[k] ? 1 : 0); }
@@ -261,23 +220,23 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
     }
     // ---- one job in full (for the detail panel) and how well each of the user's CVs covers it
     if ((m = p.match(/^\/api\/feed\/(\d+)$/)) && method === "GET") {
-      const r = jobFor(user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
+      const r = store.jobFor(db, user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
       return sendJson(res, 200, { id: r.id, company: r.company, title: r.title, location: r.location, url: r.url, source: r.source, description: r.description, track: r.track, cv: r.cv });
     }
     if ((m = p.match(/^\/api\/feed\/(\d+)\/cv-fit$/)) && method === "GET") {
-      const r = jobFor(user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
+      const r = store.jobFor(db, user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
       const cvs = db.prepare("SELECT name, text FROM cvs WHERE user_id = ? AND text != ''").all(user.id);
       return sendJson(res, 200, { ranked: rankCvs(cvs, r, r.cv), hasCvs: cvs.length > 0 });
     }
     if ((m = p.match(/^\/api\/feed\/(\d+)\/brief$/)) && method === "GET") { // text for the user's own AI agent; no AI setup needed
-      const r = jobFor(user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
+      const r = store.jobFor(db, user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
       const kind = url.searchParams.get("kind") || "cv"; if (!TAILOR_KINDS.includes(kind)) throw auth.httpErr(400, "Unknown kind.");
       const cv = db.prepare("SELECT text FROM cvs WHERE user_id = ? AND name = ?").get(user.id, String(url.searchParams.get("cv") || ""));
       if (!cv || !cv.text) throw auth.httpErr(400, "Pick one of your saved CVs first.");
       return sendJson(res, 200, { brief: agentBrief(kind, { cv: cv.text, job: r }) });
     }
     if ((m = p.match(/^\/api\/feed\/(\d+)\/tailor$/)) && method === "POST") {
-      const r = jobFor(user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
+      const r = store.jobFor(db, user.id, m[1]); if (!r) throw auth.httpErr(404, "Job not found.");
       if (!TAILOR_KINDS.includes(body.kind)) throw auth.httpErr(400, "Unknown kind.");
       const cv = db.prepare("SELECT text FROM cvs WHERE user_id = ? AND name = ?").get(user.id, String(body.cv || ""));
       if (!cv || !cv.text) throw auth.httpErr(400, "Pick one of your saved CVs first.");
@@ -310,19 +269,9 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
     }
 
     // ---- CV builder: a structured CV, a live preview, a one-page PDF, and the text copy that the job comparison uses
-    const buildRow = r => ({ id: r.id, name: r.name, job_id: r.job_id, updated_at: r.updated_at, data: cleanCv(J(r.data_json, {})) });
-    if (p === "/api/cv-builds" && method === "GET") return sendJson(res, 200, { builds: db.prepare("SELECT id, name, job_id, updated_at FROM cv_builds WHERE user_id = ? ORDER BY updated_at DESC").all(user.id), blank: emptyCv() });
+      if (p === "/api/cv-builds" && method === "GET") return sendJson(res, 200, { builds: db.prepare("SELECT id, name, job_id, updated_at FROM cv_builds WHERE user_id = ? ORDER BY updated_at DESC").all(user.id), blank: emptyCv() });
     if (p === "/api/cv-builds" && method === "PUT") {
-      const name = cap(body.name, 80).trim(); if (!name) throw auth.httpErr(400, "Give the CV a name, for example \"Product EN\".");
-      const data = cleanCv(body.data), jobId = Number.isInteger(+body.job_id) && +body.job_id > 0 ? +body.job_id : null, t = now(), text = cvToText(data);
-      if (!data.name && !data.experience.length) throw auth.httpErr(400, "Add at least your name and one role first.");
-      const same = body.id ? db.prepare("SELECT id, name FROM cv_builds WHERE id = ? AND user_id = ?").get(+body.id, user.id) : null;
-      if (same && same.name !== name) db.prepare("DELETE FROM cvs WHERE user_id = ? AND name = ? AND filename = 'built here'").run(user.id, ("Built: " + same.name).slice(0, 80));
-      if (same) db.prepare("UPDATE cv_builds SET name = ?, job_id = ?, data_json = ?, updated_at = ? WHERE id = ?").run(name, jobId, JSON.stringify(data), t, same.id);
-      else db.prepare("INSERT INTO cv_builds (user_id, name, job_id, data_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, name) DO UPDATE SET job_id = excluded.job_id, data_json = excluded.data_json, updated_at = excluded.updated_at").run(user.id, name, jobId, JSON.stringify(data), t, t);
-      const row = db.prepare("SELECT * FROM cv_builds WHERE user_id = ? AND name = ?").get(user.id, name);
-      if (text.length >= 20) db.prepare("INSERT INTO cvs (user_id, name, text, filename, created_at, updated_at) VALUES (?, ?, ?, 'built here', ?, ?) ON CONFLICT(user_id, name) DO UPDATE SET text = excluded.text, filename = excluded.filename, updated_at = excluded.updated_at").run(user.id, ("Built: " + name).slice(0, 80), text, t, t);
-      return sendJson(res, 200, buildRow(row));
+      return sendJson(res, 200, store.saveBuild(db, user.id, body));
     }
     if (p === "/api/cv-builds/brief" && method === "GET") { // turn one of your saved CVs into builder data with your own AI agent
       const cv = db.prepare("SELECT text FROM cvs WHERE user_id = ? AND name = ?").get(user.id, String(url.searchParams.get("cv") || ""));
@@ -333,7 +282,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
     if ((m = p.match(/^\/api\/cv-builds\/(\d+)(\/pdf)?$/))) {
       const row = db.prepare("SELECT * FROM cv_builds WHERE id = ? AND user_id = ?").get(+m[1], user.id); if (!row) throw auth.httpErr(404, "Not found.");
       if (method === "DELETE" && !m[2]) { db.prepare("DELETE FROM cv_builds WHERE id = ?").run(row.id); db.prepare("DELETE FROM cvs WHERE user_id = ? AND name = ? AND filename = 'built here'").run(user.id, ("Built: " + row.name).slice(0, 80)); return sendJson(res, 200, { ok: true }); }
-      if (method === "GET" && !m[2]) return sendJson(res, 200, buildRow(row));
+      if (method === "GET" && !m[2]) return sendJson(res, 200, store.buildRow(row));
       if (method === "GET" && m[2]) {
         let out; try { out = await printPdf(renderCvHtml(J(row.data_json, {}), { pt: url.searchParams.get("pt") })); } catch (e) { throw auth.httpErr(e.status || 502, e.message); }
         res.writeHead(200, { "content-type": "application/pdf", "content-disposition": `attachment; filename="${row.name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60) || "cv"}.pdf"`, "x-cv-pages": String(out.pages), "access-control-expose-headers": "x-cv-pages", "cache-control": "no-store" });
@@ -424,7 +373,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
     if (p === "/api/token" && method === "DELETE") { putSetting(db, user.id, "api_token", null); return sendJson(res, 200, { ok: true }); }
     if (p === "/api/digest" && method === "GET") { const r = getSetting(db, user.id, "last_digest"); return sendJson(res, 200, { digest: r ? JSON.parse(r) : null }); }
 
-    if (p === "/api/insights" && method === "GET") return sendJson(res, 200, insights(user.id));
+    if (p === "/api/insights" && method === "GET") return sendJson(res, 200, store.insights(db, user.id));
     if (p === "/api/export" && method === "GET") {
       const out = { exported_at: now(), user, profile: db.prepare("SELECT json FROM profiles WHERE user_id = ?").get(user.id)?.json ? JSON.parse(db.prepare("SELECT json FROM profiles WHERE user_id = ?").get(user.id).json) : null,
         applications: db.prepare("SELECT * FROM applications WHERE user_id = ?").all(user.id), cvs: db.prepare("SELECT name, filename, text FROM cvs WHERE user_id = ?").all(user.id), cv_builds: db.prepare("SELECT name, data_json FROM cv_builds WHERE user_id = ?").all(user.id).map(r => ({ name: r.name, data: JSON.parse(r.data_json) })), messages: db.prepare("SELECT m.* FROM messages m JOIN applications a ON a.id = m.application_id WHERE a.user_id = ?").all(user.id) };

@@ -331,6 +331,7 @@ async function renderTracker() {
       h("div", { style: "margin:8px 0" }, h("select", { "aria-label": "Status", onchange: e => patch(a, { status: e.target.value }) }, d.statuses.map(s => h("option", { value: s, selected: s === a.status }, s)))),
       h("input", { value: a.cv, placeholder: "CV sent", "aria-label": "CV", onchange: e => patch(a, { cv: e.target.value }) }),
       h("textarea", { rows: "2", placeholder: "Notes", style: "margin-top:6px", onchange: e => patch(a, { notes: e.target.value }) }, a.notes),
+      a.letter ? h("details", {}, h("summary", { class: "muted", style: "cursor:pointer;margin-top:8px" }, "Cover letter"), h("textarea", { rows: "9", "aria-label": "Cover letter for " + a.company, style: "margin-top:6px", onchange: e => patch(a, { letter: e.target.value }) }, a.letter)) : null,
       msgs.length ? h("details", { ontoggle: e => { if (e.target.open && a.unread) api(`/applications/${a.id}`, "PATCH", { unread: 0 }); } }, h("summary", { class: "muted", style: "cursor:pointer;margin-top:8px" }, `Replies (${msgs.length})`), h("div", { class: "thread" }, msgs.map(m => `${m.dir === "in" ? "From them" : "From you"} · ${m.ts.slice(0, 10)}\n${m.text}`).join("\n\n"))) : null,
       h("div", { class: "row", style: "margin-top:8px" }, a.url ? h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Posting") : null,
         h("button", { class: "link", onclick: () => patch(a, { top: !a.top }) }, a.top ? "Unstar" : "Star"), h("button", { class: "link", onclick: () => patch(a, { easy: !a.easy }) }, a.easy ? "Not easy apply" : "Easy apply"),
@@ -414,7 +415,7 @@ const field = (label, input, hint) => h("div", {}, h("label", {}, label), input,
 const fileToBase64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = () => no(new Error("Could not read the file.")); r.readAsDataURL(f); });
 
 async function renderSettings() {
-  const [s, mail, cvd] = await Promise.all([api("/settings"), api("/mail"), api("/cvs")]);
+  const [s, mail, cvd, conn] = await Promise.all([api("/settings"), api("/mail"), api("/cvs"), api("/connector")]);
   const msg = h("div", { class: "stickymsg" });
   const say = (t, bad) => { msg.textContent = t; msg.style.color = bad ? "var(--bad)" : "var(--ink-2)"; };
   const guard = fn => async () => { try { await fn(); } catch (e) { say(e.message, true); } };
@@ -487,6 +488,16 @@ async function renderSettings() {
     h("h3", {}, "Watch another company"), h("p", { class: "tiny" }, "Open the company's careers page. If the address looks like boards.greenhouse.io/stripe or jobs.lever.co/stripe, the system is greenhouse or lever and the name is stripe."),
     h("div", { class: "row", style: "margin-top:6px" }, B.ats, h("div", { style: "flex:1;min-width:160px" }, B.slug), h("button", { onclick: guard(async () => { say("Checking..."); const r = await api("/boards", "POST", { ats: B.ats.value, slug: B.slug.value }); toast(`Added. ${r.postings} open postings.`); render(); }) }, "Add")));
 
+  // --- connector: the AI app on this computer works in Posto directly
+  const conLine = [conn.command, ...conn.args].map(x => (/^[\w@.:/-]+$/.test(x) ? x : `"${x}"`)).join(" "), conJson = JSON.stringify({ mcpServers: { posto: conn } }, null, 2);
+  const conCopy = (label, text) => h("button", { onclick: async () => { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { say("Could not copy. Select the text instead.", true); } } }, label);
+  const conBox = (label, text, rows) => h("textarea", { readonly: true, rows, "aria-label": label, spellcheck: "false", style: "font-family:ui-monospace,Consolas,monospace;font-size:13px;margin:6px 0", onfocus: e => e.target.select() }, text);
+  const conCard = h("div", { class: "card" }, h("h2", {}, "Connect your AI app (optional)"),
+    h("p", { class: "muted", style: "margin-bottom:8px" }, "Your AI app finds jobs in Posto, writes a CV or cover letter for one, and saves it here. It can't apply, send or delete anything, and it can't change your own CVs. It works with AI apps on this computer, no key needed. What the AI reads here goes to that AI's provider, under your account there."),
+    h("h3", {}, "Claude Code"), h("p", { class: "tiny" }, "Paste this in a terminal, once."), conBox("Line for Claude Code", `claude mcp add --scope user posto -- ${conLine}`, 3), conCopy("Copy the line", `claude mcp add --scope user posto -- ${conLine}`),
+    h("h3", { style: "margin-top:14px" }, "Claude's desktop app, Cursor and others"), h("p", { class: "tiny" }, "In Claude: Settings, Developer, Edit Config. In Cursor: Settings, MCP. Paste this in the file that opens, or only the \"posto\" part if the file already lists other connectors, then restart the app."), conBox("Settings for other AI apps", conJson, 11), conCopy("Copy the settings", conJson),
+    h("p", { class: "tiny", style: "margin-top:12px" }, "Then ask, for example: \"Find my three best new jobs in Posto and write a CV for each.\""));
+
   // --- browser extension (for LinkedIn, Indeed and any other page you are looking at)
   const tokenOut = h("div", {});
   const extCard = h("div", { class: "card" }, h("h2", {}, "Browser extension (optional)"),
@@ -495,7 +506,7 @@ async function renderSettings() {
     h("div", { class: "row" }, h("button", { class: "primary", onclick: guard(async () => { const r = await api("/token", "POST"); tokenOut.replaceChildren(h("label", {}, "Copy this now. It is shown only once."), h("input", { readonly: true, value: r.token, onfocus: e => e.target.select() }), h("p", { class: "tiny" }, "App address for the extension: " + location.origin)); }) }, s.hasToken ? "Create a new token" : "Create a token"),
       s.hasToken ? h("button", { class: "link danger", onclick: guard(async () => { await api("/token", "DELETE"); toast("Token revoked."); render(); }) }, "Revoke") : null), tokenOut);
 
-  $app.replaceChildren(shell("settings", cvCard, mailCard, schedCard, aiCard, srcCard, extCard, msg));
+  $app.replaceChildren(shell("settings", cvCard, conCard, mailCard, schedCard, aiCard, srcCard, extCard, msg));
 }
 
 // ---------- CV builder: edit a structured CV, watch the one-page preview, print the PDF ----------

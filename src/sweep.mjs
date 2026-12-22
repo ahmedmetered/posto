@@ -17,7 +17,7 @@ export function ingest(db, jobs) {
   const ins = db.prepare(`INSERT INTO jobs (source, ext_id, company, title, location, remote, employment, description, url, salary_json, sponsorship, languages_json, posted_at, first_seen, last_seen)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const upd = db.prepare("UPDATE jobs SET last_seen = ?, title = ?, location = ?, description = ?, url = ? WHERE id = ?");
-  db.exec("BEGIN");
+  db.exec("BEGIN IMMEDIATE");
   try {
     for (const j of jobs) {
       if (!j || !j.title || !j.url || !j.ext_id) continue;
@@ -49,7 +49,7 @@ export function matchUser(db, userId) {
   const del = db.prepare("DELETE FROM user_jobs WHERE user_id = ? AND job_id = ? AND state = 'new'");
   const stats = { evaluated: 0, fit: 0, check: 0, no: 0 }, t = now(), blockedBy = {};
   let onTrack = 0;
-  db.exec("BEGIN");
+  db.exec("BEGIN IMMEDIATE");
   try {
     for (const r of jobs) {
       if (acted.has(r.id)) continue;

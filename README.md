@@ -67,6 +67,24 @@ the browser extension covers those by reading the single page you are looking at
 
 RemoteOK and Jobicy ask for credit and a link back; the source name and posting link are shown on every card.
 
+## Connect your AI app
+
+Your AI app can work in Posto directly instead of you copying briefs back and forth: "Find my three best new jobs and write a CV for each." The connector is a small program your AI app starts by itself (Model Context Protocol over stdin and stdout). There is no key, no sign-in and no
+network port, and Posto does not have to be open. It works with AI apps on the same computer; websites such as claude.ai can't reach it.
+
+Open **Settings > Connect your AI app** and copy the line for Claude Code, or the settings for Claude's desktop app, Cursor and others.
+The paths are already filled in. By hand it is:
+
+```bash
+claude mcp add --scope user posto -- node /full/path/to/posto/src/mcp.mjs
+```
+
+It can find and check jobs, read your CVs and applications, save a CV for a job in the CV builder, save a cover letter on the job's card, sort jobs, and add notes.
+Before saving a CV, Posto refuses any employer, school, project, contact or number that is not in your own CVs, and counts the pages.
+Skills, roles and degrees worded differently are listed for you to check: Posto can't judge whether a sentence is fair, so read the CV before you send it.
+
+It can't apply, send or delete anything, or change your own CVs, your situation or any setting. What the AI reads goes to that AI's provider, under your account there.
+
 ## How a decision is made
 
 `src/eligibility.mjs` is a pure function with no network or database access, which makes it easy to test and to trust.
@@ -96,7 +114,7 @@ Result:   check  Probably full-time, and you can work 20 hours a week. Ask if pa
 - Mailboxes are opened read-only. Nothing is flagged, moved or deleted. Email text is only matched against fixed patterns, never executed or sent anywhere.
 - The server listens on `127.0.0.1` only. Passwords use scrypt, sessions are random tokens stored hashed, cookies are `HttpOnly` and `SameSite=Lax`, state-changing requests from other origins are rejected, and all UI text goes through `textContent`.
 - The browser extension uses a personal access token (stored hashed, revocable) that can only check and save jobs.
-- Posting text and your CV go to an AI provider **only** if you configure one and press a tailoring button.
+- Posting text and your CV go to an AI provider **only** if you configure one and press a tailoring button, or if you connect your AI app and ask it to work here.
 
 It is designed for one person or a household on their own computer, not for the open internet. If you expose it anyway, put it behind HTTPS and set `SECURE_COOKIES=1`.
 
@@ -104,6 +122,8 @@ It is designed for one person or a household on their own computer, not for the 
 
 | Path | Job |
 |---|---|
+| `src/mcp.mjs`, `src/connector.mjs`, `src/mcp-stdio.mjs` | The connector for AI apps: how it starts, what it can do, the protocol |
+| `src/store.mjs` | What the app and the connector share: feed, tracker, saved CVs |
 | `src/eligibility.mjs`, `src/profile.mjs`, `src/geo.mjs` | Situation profile, location parsing, the decision |
 | `src/sources/index.mjs`, `src/sweep.mjs`, `src/boards.json` | Source adapters (parse functions tested against fixtures), ingest, per-user matching |
 | `src/mail/classify.mjs`, `src/mail/check.mjs` | Reply classification and matching (pure, tested) and the IMAP reader |

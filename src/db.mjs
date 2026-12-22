@@ -69,11 +69,11 @@ CREATE TABLE IF NOT EXISTS boards (
 export function openDb(file = process.env.DB_FILE || path.resolve("data/app.db")) {
   if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
   // columns added after the first release
   const cols = db.prepare("PRAGMA table_info(applications)").all().map(c => c.name);
-  for (const c of ["mode", "type", "source"]) if (!cols.includes(c)) db.exec(`ALTER TABLE applications ADD COLUMN ${c} TEXT DEFAULT ''`);
+  for (const c of ["mode", "type", "source", "letter"]) if (!cols.includes(c)) db.exec(`ALTER TABLE applications ADD COLUMN ${c} TEXT DEFAULT ''`);
   return db;
 }
 
