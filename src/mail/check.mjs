@@ -44,6 +44,7 @@ export async function testLogin(cfg) {
 
 // Applies the decision for one already-parsed mail to the database. Pure with respect to the network, so it is tested directly.
 export function applyMail(db, userId, mail, { skip = [], dryRun = false } = {}) {
+  if (mail.messageId && db.prepare("SELECT 1 FROM mail_unmatched WHERE user_id = ? AND msg_id = ?").get(userId, clip(mail.messageId, 200))) return { outcome: "ignored" };
   const apps = db.prepare("SELECT id, company, role, status, notes FROM applications WHERE user_id = ?").all(userId);
   const m = { from: mail.from, subject: mail.subject, body: bodyOf(mail), clean: cleanBody(mail), date: (mail.date || new Date()).toISOString().slice(0, 10) };
   let match = matchEmail(m, apps), guessed = false;

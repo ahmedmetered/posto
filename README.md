@@ -69,8 +69,17 @@ RemoteOK and Jobicy ask for credit and a link back; the source name and posting 
 
 ## Connect your AI app
 
-Your AI app can work in Posto directly instead of you copying briefs back and forth: "Find my three best new jobs and write a CV for each." The connector is a small program your AI app starts by itself (Model Context Protocol over stdin and stdout). There is no key, no sign-in and no
+Your AI app can work in Posto directly instead of you copying briefs back and forth: "Find my three best new jobs and write a CV for each." You can also change what you look for from chat: "Stop looking for sales roles, and I would move to any country except Canada." The connector is a small program your AI app starts by itself (Model Context Protocol over stdin and stdout). There is no key, no sign-in and no
 network port, and Posto does not have to be open. It works with AI apps on the same computer; websites such as claude.ai can't reach it.
+
+What you can do from chat:
+
+- **Jobs and tracker:** find and check jobs, add many at once, filter and edit applications, write CVs and cover letters.
+- **Email and sweep:** check the mailbox now, fix a reply matched to the wrong application, run the sweep, read the digest.
+- **Settings:** roles, relocation, languages, seniority, pay, hours, excluded companies, feeds, career pages and the schedule.
+- **Your data:** add or replace a CV, print a built CV to PDF, export everything. Deleting an application or a CV takes a second, confirmed call.
+
+What stays in the app: the email app password, AI keys, the digest address and deleting the account. Posto never applies to a job for you.
 
 Open **Settings > Connect your AI app** and copy the line for Claude Code, or the settings for Claude's desktop app, Cursor and others.
 The paths are already filled in. By hand it is:
@@ -122,7 +131,7 @@ It is designed for one person or a household on their own computer, not for the 
 
 | Path | Job |
 |---|---|
-| `src/mcp.mjs`, `src/connector.mjs`, `src/mcp-stdio.mjs` | The connector for AI apps: how it starts, what it can do, the protocol |
+| `src/mcp.mjs`, `src/connector.mjs`, `src/connector-manage.mjs`, `src/mcp-stdio.mjs` | The connector for AI apps: how it starts, what it does with jobs and applications, how it runs the rest, the protocol |
 | `src/store.mjs` | What the app and the connector share: feed, tracker, saved CVs |
 | `src/eligibility.mjs`, `src/profile.mjs`, `src/geo.mjs` | Situation profile, location parsing, the decision |
 | `src/sources/index.mjs`, `src/sweep.mjs`, `src/boards.json` | Source adapters (parse functions tested against fixtures), ingest, per-user matching |

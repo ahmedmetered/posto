@@ -11,7 +11,7 @@ import { normalizeProfile, defaultProfile, describeProfile } from "./profile.mjs
 import { evaluate } from "./eligibility.mjs";
 import * as store from "./store.mjs";
 import { howToStart } from "./mcp-stdio.mjs";
-import { matchUser, seedBoards, disabledFeeds, feedNames } from "./sweep.mjs";
+import { matchUser, saveProfile, addBoard, setFeedsOff, seedBoards, disabledFeeds, feedNames } from "./sweep.mjs";
 import { ADAPTERS } from "./sources/index.mjs";
 import { rankCvs, textFromUpload } from "./cv.mjs";
 import { cleanCv, emptyCv, renderCvHtml, cvToText, printPdf, convertBrief } from "./cvbuild.mjs";
@@ -93,23 +93,8 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
     }
     if (p === "/api/ext/bulk" && method === "POST") { // add many jobs at once; a job already tracked (same link, or same company and role) is skipped
       const b = await readBody(req, 4e6), list = (Array.isArray(b.jobs) ? b.jobs : Array.isArray(b.apps) ? b.apps : []).slice(0, 500);
-      const have = db.prepare("SELECT url, lower(company) c, lower(role) r FROM applications WHERE user_id = ?").all(row.id);
-      const urls = new Set(have.map(h => h.url).filter(Boolean)), keys = new Set(have.map(h => h.c + "|" + h.r));
-      const ins = db.prepare("INSERT INTO applications (user_id, company, role, url, status, cv, notes, salary, location, mode, type, source, top, easy, added, updated) VALUES (?, ?, ?, ?, 'Found', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-      let added = 0, skipped = 0, invalid = 0; const t = now();
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        for (const j of list) {
-          const company = cap(j.company, 120).trim(), role = cap(j.role || j.title, 160).trim(), url = /^https?:\/\//i.test(j.url || "") ? cap(j.url, 600) : "";
-          if (!company || !role) { invalid++; continue; }
-          const key = company.toLowerCase() + "|" + role.toLowerCase();
-          if ((url && urls.has(url)) || keys.has(key)) { skipped++; continue; }
-          ins.run(row.id, company, role, url, cap(j.cv, 80), cap(j.notes, 4000), cap(j.salary, 80), cap(j.location, 120), cap(j.mode, 30), cap(j.type, 30), cap(j.source, 80), j.top ? 1 : 0, j.easy ? 1 : 0, t, t);
-          if (url) urls.add(url); keys.add(key); added++;
-        }
-        db.exec("COMMIT");
-      } catch (e) { db.exec("ROLLBACK"); throw e; }
-      return send(200, { added, skipped, invalid });
+      const r = store.addJobs(db, row.id, list);
+      return send(200, { added: r.added.length, skipped: r.skipped.length, invalid: r.invalid.length });
     }
     return send(404, { error: "Not found." });
   }
@@ -144,8 +129,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
     if (p === "/api/profile" && method === "PUT") {
       const profile = normalizeProfile(body);
       if (!profile.home_country) throw auth.httpErr(400, "Say which country you live in (two letters, for example IT).");
-      db.prepare("INSERT INTO profiles (user_id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at").run(user.id, JSON.stringify(profile), now());
-      const stats = matchUser(db, user.id);
+      const stats = saveProfile(db, user.id, profile);
       return sendJson(res, 200, { profile, described: describeProfile(profile), stats });
     }
     if (p === "/api/rematch" && method === "POST") return sendJson(res, 200, { stats: matchUser(db, user.id) });
@@ -256,11 +240,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
       if (body.data) {
         try { text = textFromUpload(filename, Buffer.from(String(body.data), "base64")); } catch (e) { throw auth.httpErr(400, e.message); }
       }
-      if (text.trim().length < 20) throw auth.httpErr(400, "The CV is empty. Paste its text or upload a file.");
-      const t = now();
-      db.prepare("INSERT INTO cvs (user_id, name, text, filename, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, name) DO UPDATE SET text = excluded.text, filename = excluded.filename, updated_at = excluded.updated_at")
-        .run(user.id, name, text, filename, t, t);
-      return sendJson(res, 200, { ok: true, chars: text.length });
+      return sendJson(res, 200, { ok: true, chars: store.saveCv(db, user.id, { name, text, filename }).chars });
     }
     if ((m = p.match(/^\/api\/cvs\/(\d+)$/))) {
       const row = db.prepare("SELECT * FROM cvs WHERE id = ? AND user_id = ?").get(+m[1], user.id); if (!row) throw auth.httpErr(404, "Not found.");
@@ -333,7 +313,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
           if (body.ai.apiKey) putSetting(db, user.id, "ai_key", encrypt(String(body.ai.apiKey).trim()));
         }
       }
-      if (Array.isArray(body.feedsOff)) db.prepare("INSERT INTO kv (k, v) VALUES ('feeds_off', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(JSON.stringify(body.feedsOff.filter(f => feedNames().includes(f))));
+      if (Array.isArray(body.feedsOff)) setFeedsOff(db, body.feedsOff);
       return sendJson(res, 200, settingsState(user.id));
     }
     if (p === "/api/settings/webhook-test" && method === "POST") {
@@ -341,11 +321,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
       try { await sendWebhook(hook, "Job digest test", "This is a test from your job search app.", aiFetch); return sendJson(res, 200, { ok: true }); } catch (e) { throw auth.httpErr(502, e.message); }
     }
     if (p === "/api/boards" && method === "POST") {
-      const ats = String(body.ats || ""), slug = cap(body.slug, 80).trim().toLowerCase();
-      if (!ADAPTERS[ats]) throw auth.httpErr(400, "Pick a supported system: " + Object.keys(ADAPTERS).join(", "));
-      if (!/^[a-z0-9][a-z0-9._-]*$/.test(slug)) throw auth.httpErr(400, "The company name in the careers URL can only have letters, numbers, dots and dashes.");
-      try { const jobs = await ADAPTERS[ats](slug); db.prepare("INSERT OR IGNORE INTO boards (ats, slug) VALUES (?, ?)").run(ats, slug); return sendJson(res, 201, { ok: true, postings: jobs.length }); }
-      catch (e) { throw auth.httpErr(400, `Could not read ${ats}/${slug}: ${e.message}. Check the careers page URL.`); }
+      const b = await addBoard(db, String(body.ats || ""), body.slug); return sendJson(res, 201, { ok: true, postings: b.postings });
     }
     if ((m = p.match(/^\/api\/boards\/(\d+)$/)) && method === "DELETE") { db.prepare("DELETE FROM boards WHERE id = ?").run(+m[1]); return sendJson(res, 200, { ok: true }); }
     if (p === "/api/sweep" && method === "POST") {
@@ -375,8 +351,7 @@ export function createApp(db, { secureCookies = false, aiFetch = fetch } = {}) {
 
     if (p === "/api/insights" && method === "GET") return sendJson(res, 200, store.insights(db, user.id));
     if (p === "/api/export" && method === "GET") {
-      const out = { exported_at: now(), user, profile: db.prepare("SELECT json FROM profiles WHERE user_id = ?").get(user.id)?.json ? JSON.parse(db.prepare("SELECT json FROM profiles WHERE user_id = ?").get(user.id).json) : null,
-        applications: db.prepare("SELECT * FROM applications WHERE user_id = ?").all(user.id), cvs: db.prepare("SELECT name, filename, text FROM cvs WHERE user_id = ?").all(user.id), cv_builds: db.prepare("SELECT name, data_json FROM cv_builds WHERE user_id = ?").all(user.id).map(r => ({ name: r.name, data: JSON.parse(r.data_json) })), messages: db.prepare("SELECT m.* FROM messages m JOIN applications a ON a.id = m.application_id WHERE a.user_id = ?").all(user.id) };
+      const out = store.exportData(db, user.id);
       return sendJson(res, 200, out, { "content-disposition": 'attachment; filename="my-data.json"' });
     }
     if (p === "/api/account/delete" && method === "POST") {

@@ -58,6 +58,7 @@ export function evaluate(job, profile) {
   const loc = parseLocation(job.location, { remote: job.remote });
   const allowedOnsite = new Set(profile.onsite_countries || []);
   const reloc = profile.relocation || {};
+  const wouldMove = loc.countries.some(c => !(reloc.except || []).includes(c) && (!reloc.countries?.length || reloc.countries.includes(c)));
   let needsRelocation = false;
   if (loc.mode === "remote") {
     if (!profile.modes.includes("remote")) R("block", "no_remote", "Remote role, and you only want on-site or hybrid.");
@@ -66,7 +67,7 @@ export function evaluate(job, profile) {
       if (scope === true) R("plus", "remote_ok", loc.worldwide ? "Remote from anywhere." : "Remote, and it accepts people living in your country.");
       else if (scope === false) {
         const named = [...loc.countries.map(countryName), ...loc.regions].join(", ");
-        const viaReloc = reloc.open && loc.countries.some(c => !reloc.countries.length || reloc.countries.includes(c));
+        const viaReloc = reloc.open && wouldMove;
         if (viaReloc) { needsRelocation = true; R("flag", "remote_needs_move", `Remote, but only for people living in ${named}. It would mean moving there.`); }
         else if (profile.remote_needs_home_ok) R("block", "remote_not_for_you", `Remote, but limited to ${named}, not your country.`);
         else R("flag", "remote_region", `Remote, limited to ${named}. Check whether it applies to you.`);
@@ -77,7 +78,7 @@ export function evaluate(job, profile) {
     else if (!loc.countries.length) R("flag", "location_unknown", "The posting does not give a clear location. Confirm before applying.");
     else {
       const here = loc.countries.some(c => allowedOnsite.has(c));
-      const relo = reloc.open && loc.countries.some(c => !reloc.countries.length || reloc.countries.includes(c));
+      const relo = reloc.open && wouldMove;
       if (here) R("plus", "onsite_ok", `${loc.mode === "hybrid" ? "Hybrid" : "On-site"} in ${loc.countries.map(countryName).join(", ")}, where you are.`);
       else if (relo) { needsRelocation = true; R("flag", "needs_relocation", `${loc.mode === "hybrid" ? "Hybrid" : "On-site"} in ${loc.countries.map(countryName).join(", ")}: you would have to move.`); }
       else R("block", "wrong_country", `${loc.mode === "hybrid" ? "Hybrid" : "On-site"} in ${loc.countries.map(countryName).join(", ")}, and you only work on-site in ${[...allowedOnsite].map(countryName).join(", ") || "your country"}.`);

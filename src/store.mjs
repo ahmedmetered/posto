@@ -72,3 +72,38 @@ export function saveBuild(db, userId, body) {
   if (text.length >= 20) db.prepare("INSERT INTO cvs (user_id, name, text, filename, created_at, updated_at) VALUES (?, ?, ?, 'built here', ?, ?) ON CONFLICT(user_id, name) DO UPDATE SET text = excluded.text, filename = excluded.filename, updated_at = excluded.updated_at").run(userId, ("Built: " + name).slice(0, 80), text, t, t);
   return buildRow(row);
 }
+
+// add many jobs to the tracker at once; one already there (same link, or same company and role) is skipped
+export function addJobs(db, userId, jobs) {
+  const have = db.prepare("SELECT id, url, lower(company) c, lower(role) r FROM applications WHERE user_id = ?").all(userId), urls = new Map(have.filter(h => h.url).map(h => [h.url, h.id])), keys = new Map(have.map(h => [h.c + "|" + h.r, h.id]));
+  const ins = db.prepare("INSERT INTO applications (user_id, company, role, url, status, cv, notes, salary, location, mode, type, source, top, easy, added, updated) VALUES (?, ?, ?, ?, 'Found', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const out = { added: [], skipped: [], invalid: [] }, t = now();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const j of jobs) {
+      const company = cap(j.company, 120).trim(), role = cap(j.role || j.title, 160).trim(), url = /^https?:\/\//i.test(j.url || "") ? cap(j.url, 600) : "";
+      if (!company || !role) { out.invalid.push({ company, role }); continue; }
+      const key = company.toLowerCase() + "|" + role.toLowerCase(), dup = (url && urls.get(url)) || keys.get(key);
+      if (dup) { out.skipped.push({ id: dup, company, role }); continue; }
+      const id = Number(ins.run(userId, company, role, url, cap(j.cv, 80), cap(j.notes, 4000), cap(j.salary, 80), cap(j.location, 120), cap(j.mode, 30), cap(j.type, 30), cap(j.source, 80), j.top ? 1 : 0, j.easy ? 1 : 0, t, t).lastInsertRowid);
+      if (url) urls.set(url, id); keys.set(key, id); out.added.push({ id, company, role });
+    }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  return out;
+}
+
+export function saveCv(db, userId, { name, text, filename = "" }) {
+  name = cap(name, 80).trim(); if (!name) throw httpErr(400, "Give the CV a name, for example \"Product EN\".");
+  text = cap(text, 40000); if (text.trim().length < 20) throw httpErr(400, "The CV is empty. Paste its text or upload a file.");
+  const t = now();
+  db.prepare("INSERT INTO cvs (user_id, name, text, filename, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, name) DO UPDATE SET text = excluded.text, filename = excluded.filename, updated_at = excluded.updated_at").run(userId, name, text, cap(filename, 200), t, t);
+  return { name, chars: text.length };
+}
+
+// everything a person has in Posto, without passwords or keys
+export function exportData(db, userId) {
+  const all = sql => db.prepare(sql).all(userId);
+  return { exported_at: now(), user: db.prepare("SELECT id, email FROM users WHERE id = ?").get(userId), profile: J(db.prepare("SELECT json FROM profiles WHERE user_id = ?").get(userId)?.json, null),
+    applications: all("SELECT * FROM applications WHERE user_id = ?"), cvs: all("SELECT name, filename, text FROM cvs WHERE user_id = ?"), cv_builds: all("SELECT name, data_json FROM cv_builds WHERE user_id = ?").map(r => ({ name: r.name, data: J(r.data_json, {}) })), messages: all("SELECT m.* FROM messages m JOIN applications a ON a.id = m.application_id WHERE a.user_id = ?") };
+}

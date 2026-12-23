@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS mail_accounts (
 CREATE TABLE IF NOT EXISTS mail_seen (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, msg_id TEXT NOT NULL, PRIMARY KEY (user_id, msg_id)
 );
+-- emails the person took off an application: never matched again
+CREATE TABLE IF NOT EXISTS mail_unmatched (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, msg_id TEXT NOT NULL, PRIMARY KEY (user_id, msg_id)
+);
 CREATE TABLE IF NOT EXISTS mail_review (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, date TEXT, sender TEXT, subject TEXT,
   kind TEXT, match TEXT, hint TEXT, created_at TEXT NOT NULL

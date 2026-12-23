@@ -53,14 +53,28 @@ test("refuses what the person's CVs do not say", async () => {
   const look = claimsCheck({ ...CV, contact: {}, projects: [], skills: ["Tools: SQL, Rust"], experience: [], education: [] }, MY_CV); assert.deepEqual(look.errors, []); assert.deepEqual(look.look, ['the skill "Rust"']);
 });
 
-test("two pages are reported, tracking and notes work, and nothing can be deleted or sent", async () => {
+test("two pages are reported, tracking and notes work, and nothing can be applied to or sent", async () => {
   const s = boot(2), job_id = (await s.call("find_jobs")).data.jobs[0].job_id; assert.match((await s.call("save_cv", { job_id, cv: CV })).data.fix, /2 pages/);
   assert.ok((await s.call("sort_job", { job_id, action: "dismiss" })).bad, "a tracked job is not dismissed");
   const id = (await s.call("list_applications")).data.applications[0].application_id;
   await s.call("update_application", { application_id: id, add_note: "one" }); const u = await s.call("update_application", { application_id: id, add_note: "two", status: "Applied" });
   assert.equal(u.data.notes, "one\ntwo"); assert.equal((await s.call("overview")).data.applications.Applied, 1);
   const out = await s.call("check_job", { title: "Product Manager", company: "Far", location: "Remote (United States)", description: "x" }); assert.equal(out.data.verdict, "does not fit"); assert.equal((await s.call("list_applications")).data.total, 1, "checked, not saved");
-  assert.ok(!s.list.some(t => /delete|send|apply$/.test(t.name))); assert.ok((await s.call("find_jobs", { nope: 1 })).bad); assert.ok((await s.call("find_jobs", { limit: "3" })).bad);
+  assert.ok(!s.list.some(t => /send|^apply|_apply$/.test(t.name))); assert.ok((await s.call("find_jobs", { nope: 1 })).bad); assert.ok((await s.call("find_jobs", { limit: "3" })).bad);
+});
+
+test("changes the roles and the relocation when asked, and leaves everything else alone", async () => {
+  const s = boot(), read = () => JSON.parse(s.db.prepare("SELECT json FROM profiles WHERE user_id = ?").get(s.uid).json), was = normalizeProfile(read());
+  const post = (id, location) => ({ source: "t", ext_id: id, company: id, title: "Product Manager", location, url: "https://x/" + id, employment: "part_time", description: "x", posted_at: new Date().toISOString() });
+  ingest(s.db, [post("Tokyo", "Tokyo, Japan"), post("Toronto", "Toronto, Canada")]);
+  assert.equal((await s.call("update_settings", { set_role: { name: "Sales", title_words: ["sales"], cv: "Mine" } })).bad, false);
+  const r = await s.call("update_settings", { remove_roles: ["sales"], relocate: true, relocate_to: [], never_relocate_to: ["ca"], needs_visa_sponsorship: true }); assert.equal(r.bad, false, JSON.stringify(r.data));
+  assert.equal(r.data.before.roles.length, 2); assert.deepEqual(r.data.now.roles.map(x => x.name), ["Product"]); assert.match(r.data.situation, /any country except CA/);
+  assert.equal((await s.call("find_jobs", { search: "tokyo" })).data.total, 1); assert.equal((await s.call("find_jobs", { search: "toronto" })).data.total, 0);
+  const { relocation, ...rest } = read(), { relocation: _, ...old } = was; assert.deepEqual(rest, old); assert.deepEqual(relocation, { open: true, countries: [], except: ["CA"], needs_sponsorship: true });
+  const kept = (await s.call("read_settings")).data.situation; assert.deepEqual(kept.roles, r.data.now.roles); assert.deepEqual(kept.relocation, r.data.now.relocation);
+  for (const bad of [{}, { remove_roles: ["Product"] }, { remove_roles: ["Nope"] }, { remove_roles: "Product" }, { relocate_to: ["Germany"] }, { relocate_to: [1] }, { relocate_to: ["CA"] }, { set_role: { name: "Empty" } }, { set_role: { name: "X", title_words: "y" } }, { home_country: "Germany" }, { work_modes: [] }, { work_modes: ["moon"] }, { languages: ["english"] }, { minimum_salary: { amount: -1 } }, { max_hours_week: 200 }]) assert.ok((await s.call("update_settings", bad)).bad, JSON.stringify(bad));
+  assert.deepEqual(read(), { ...rest, relocation }, "a refused change saves nothing");
 });
 
 test("one person cannot reach another's jobs or applications", async () => {
@@ -74,7 +88,7 @@ test("the real program: started from another folder, answers one line per messag
   const talk = (args, lines) => new Promise((done, fail) => { const p = spawn(process.execPath, args, { cwd: os.tmpdir() }); let out = "", err = ""; p.stdout.on("data", d => out += d); p.stderr.on("data", d => err += d); p.on("error", fail); p.on("close", code => { try { done({ code, msgs: out.trim().split("\n").map(l => JSON.parse(l)) }); } catch { fail(new Error(out + err)); } }); p.stdin.end(lines.map(l => (typeof l === "string" ? l : JSON.stringify(l)) + "\n").join("")); });
   const start = () => howToStart(script, db, { account: "a@example.com", dbFile: file, resolve: path.resolve }), one = start(); assert.ok(!one.args.includes("--account"));
   const r = await talk(one.args, [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }, { jsonrpc: "2.0", method: "notifications/initialized" }, "not json", { jsonrpc: "2.0", id: 2, method: "tools/list" }, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "overview" } }, { jsonrpc: "2.0", id: 4, method: "resources/list" }]);
-  const by = id => r.msgs.find(m => m.id === id); assert.equal(r.code, 0); assert.equal(by(1).result.protocolVersion, "2025-06-18"); assert.equal(by(2).result.tools.length, 11); assert.ok(by(2).result.tools.every(t => t.inputSchema && !("run" in t)));
+  const by = id => r.msgs.find(m => m.id === id); assert.equal(r.code, 0); assert.equal(by(1).result.protocolVersion, "2025-06-18"); assert.equal(by(2).result.tools.length, 25); assert.ok(by(2).result.tools.every(t => t.inputSchema && !("run" in t)));
   assert.match(by(3).result.content[0].text, /"fit"/); assert.equal(by(4).error.code, -32601); assert.equal(by(null).error.code, -32700); assert.equal(r.msgs.length, 5);
   signup(db, "b@example.com", "another long password"); const ask = [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "overview" } }];
   assert.match((await talk(one.args, ask)).msgs[0].result.content[0].text, /more than one account/); assert.ok(!(await talk(start().args, ask)).msgs[0].result.isError); db.close();

@@ -6,6 +6,7 @@ import path from "node:path";
 import { openDb, now } from "./db.mjs";
 import { evaluate } from "./eligibility.mjs";
 import { normalizeProfile } from "./profile.mjs";
+import { httpErr } from "./auth.mjs";
 import { ADAPTERS, FEEDS, fetchHimalayas, fetchRemotive } from "./sources/index.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +35,12 @@ export function ingest(db, jobs) {
 
 const rowToJob = r => ({ title: r.title, company: r.company, location: r.location, remote: r.remote == null ? null : !!r.remote, employment: r.employment || undefined, description: r.description,
   salary: r.salary_json ? JSON.parse(r.salary_json) : null, sponsorship: r.sponsorship == null ? null : !!r.sponsorship, languages_required: r.languages_json ? JSON.parse(r.languages_json) : undefined, posted_at: r.posted_at });
+
+/** Saves a normalized profile and checks every job against it again. */
+export function saveProfile(db, userId, profile) {
+  db.prepare("INSERT INTO profiles (user_id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at").run(userId, JSON.stringify(profile), now());
+  return matchUser(db, userId);
+}
 
 // match every recent job against one user's profile; keep fit/check rows, never touch jobs the user already acted on
 export function matchUser(db, userId) {
@@ -80,6 +87,16 @@ export function seedBoards(db) {
   for (const { co, ats } of JSON.parse(fs.readFileSync(path.join(here, "boards.json"), "utf8"))) ins.run(ats, co);
 }
 export const disabledFeeds = db => { const r = db.prepare("SELECT v FROM kv WHERE k = 'feeds_off'").get(); try { return r ? JSON.parse(r.v) : []; } catch { return []; } };
+
+export const setFeedsOff = (db, off) => db.prepare("INSERT INTO kv (k, v) VALUES ('feeds_off', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(JSON.stringify(off.filter(f => FEED_NAMES.includes(f))));
+/** Watches a company's career page, after reading it once to see that it works. */
+export async function addBoard(db, ats, name, adapters = ADAPTERS) {
+  const slug = String(name || "").slice(0, 80).trim().toLowerCase();
+  if (!Object.hasOwn(adapters, ats)) throw httpErr(400, "Pick a supported system: " + Object.keys(adapters).join(", "));
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(slug)) throw httpErr(400, "The company name in the careers URL can only have letters, numbers, dots and dashes.");
+  let jobs; try { jobs = await adapters[ats](slug); } catch (e) { throw httpErr(400, `Could not read ${ats}/${slug}: ${e.message}. Check the careers page URL.`); }
+  seedBoards(db); db.prepare("INSERT OR IGNORE INTO boards (ats, slug) VALUES (?, ?)").run(ats, slug); return { ats, slug, postings: jobs.length };
+}
 
 // run async jobs a few at a time
 async function pool(items, n, fn) {

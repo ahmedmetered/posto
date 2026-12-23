@@ -3,15 +3,24 @@
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /** What is wrong with the arguments, in words the AI can act on, or "" when they fit the tool's schema. */
-export function checkArgs(schema, args) {
+export function checkArgs(schema, args, at = "") {
   const props = schema.properties || {};
-  for (const k of schema.required || []) if (args[k] === undefined || args[k] === null || args[k] === "") return `"${k}" is missing.`;
+  for (const k of schema.required || []) if (args[k] === undefined || args[k] === null || args[k] === "") return `"${at}${k}" is missing.`;
   for (const [k, v] of Object.entries(args)) {
-    const s = props[k]; if (!s) return `"${k}" is not one of this tool's fields (${Object.keys(props).join(", ") || "it takes none"}).`;
-    if (s.type === "integer" ? !Number.isInteger(v) : s.type === "object" ? !v || typeof v !== "object" || Array.isArray(v) : typeof v !== s.type) return `"${k}" must be ${s.type === "integer" ? "a whole number" : `a ${s.type}`}.`;
-    if (s.enum && !s.enum.includes(v)) return `"${k}" must be one of: ${s.enum.join(", ")}.`;
-    if (s.maxLength && v.length > s.maxLength) return `"${k}" is longer than ${s.maxLength} characters.`;
+    if (!Object.hasOwn(props, k)) return `"${at}${k}" is not one of ${at ? "its" : "this tool's"} fields (${Object.keys(props).join(", ") || "it takes none"}).`;
+    const wrong = checkValue(props[k], v, at + k); if (wrong) return wrong;
   }
+  return "";
+}
+const KIND = { integer: "a whole number", number: "a number", array: "a list", object: "an object", string: "text", boolean: "true or false" };
+const isA = { integer: Number.isInteger, array: Array.isArray, object: v => !!v && typeof v === "object" && !Array.isArray(v) };
+function checkValue(s, v, name) {
+  if (!(isA[s.type] ? isA[s.type](v) : typeof v === s.type)) return `"${name}" must be ${KIND[s.type]}.`;
+  if (s.enum && !s.enum.includes(v)) return `"${name}" must be one of: ${s.enum.join(", ")}.`;
+  if (s.maxLength && v.length > s.maxLength) return `"${name}" is longer than ${s.maxLength} characters.`;
+  if (s.maxItems && v.length > s.maxItems) return `"${name}" has more than ${s.maxItems} items.`;
+  if (s.type === "object" && s.additionalProperties === false) return checkArgs(s, v, name + ".");
+  if (s.type === "array" && (s.items?.type !== "object" || s.items.additionalProperties === false)) for (const [i, x] of v.entries()) { const wrong = s.items ? checkValue(s.items, x, `${name}[${i}]`) : ""; if (wrong) return wrong; }
   return "";
 }
 

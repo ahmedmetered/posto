@@ -15,7 +15,7 @@ export function defaultProfile() {
     home_country: "", home_city: "",
     modes: ["remote", "hybrid", "onsite"],          // work modes they accept
     onsite_countries: [],                            // on-site/hybrid only in these (their own country by default)
-    relocation: { open: false, countries: [], needs_sponsorship: false },
+    relocation: { open: false, countries: [], except: [], needs_sponsorship: false }, // no countries means any country; except: never these
     remote_needs_home_ok: true,                      // "remote" only counts if the posting accepts people living in home_country
     employment: ["full_time", "part_time", "internship"],
     self_employed_ok: false,                         // freelance / P.IVA style contracts
@@ -37,7 +37,7 @@ export function normalizeProfile(input = {}) {
   p.onsite_countries = arr(input.onsite_countries, 30).map(code).filter(Boolean);
   if (!p.onsite_countries.length && p.home_country) p.onsite_countries = [p.home_country];
   const r = input.relocation || {};
-  p.relocation = { open: !!r.open, countries: arr(r.countries, 30).map(code).filter(Boolean), needs_sponsorship: !!r.needs_sponsorship };
+  p.relocation = { open: !!r.open, countries: arr(r.countries, 30).map(code).filter(Boolean), except: arr(r.except, 30).map(code).filter(Boolean), needs_sponsorship: !!r.needs_sponsorship };
   p.remote_needs_home_ok = input.remote_needs_home_ok !== false;
   const emp = pick(EMPLOYMENT, input.employment); p.employment = emp.length ? emp : d.employment;
   p.self_employed_ok = !!input.self_employed_ok;
@@ -58,7 +58,7 @@ export function normalizeProfile(input = {}) {
 export function describeProfile(p) {
   const bits = [];
   if (p.home_country) bits.push(`Lives in ${p.home_city ? p.home_city + ", " : ""}${p.home_country}`);
-  bits.push(`on-site or hybrid only in ${p.onsite_countries.join(", ") || "no country"}${p.relocation.open ? `, and willing to relocate to ${p.relocation.countries.join(", ") || "any country"}${p.relocation.needs_sponsorship ? " (needs visa sponsorship)" : ""}` : ""}`);
+  bits.push(`on-site or hybrid only in ${p.onsite_countries.join(", ") || "no country"}${p.relocation.open ? `, and willing to relocate to ${p.relocation.countries.join(", ") || "any country"}${p.relocation.except.length ? ` except ${p.relocation.except.join(", ")}` : ""}${p.relocation.needs_sponsorship ? " (needs visa sponsorship)" : ""}` : ""}`);
   bits.push(p.modes.includes("remote") ? (p.remote_needs_home_ok ? "remote roles count only if they accept people living in their country" : "any remote role counts") : "no remote");
   if (p.max_hours_week) bits.push(`work limited to ${p.max_hours_week} hours a week`);
   if (!p.self_employed_ok) bits.push("employee contracts only"); else bits.push("open to freelance / self-employed contracts");
