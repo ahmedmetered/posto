@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/server.mjs",
     "sweep": "node src/sweep.mjs",
-    "test": "node --test test/",
+    "test": "node --test \"test/*.test.mjs\"",
     "explain": "node scripts/explain.mjs"
   },
   "optionalDependencies": {
