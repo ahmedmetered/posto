@@ -92,7 +92,7 @@ It can find and check jobs, read your CVs and applications, save a CV for a job 
 Before saving a CV, Posto refuses any employer, school, project, contact or number that is not in your own CVs, and counts the pages.
 Skills, roles and degrees worded differently are listed for you to check: Posto can't judge whether a sentence is fair, so read the CV before you send it.
 
-It can't apply, send or delete anything, or change your own CVs, your situation or any setting. What the AI reads goes to that AI's provider, under your account there.
+It changes your settings, sources and own CVs only when you ask, and shows you what would go before it deletes anything. It can't apply to a job or send a message. What the AI reads goes to that AI's provider, under your account there.
 
 ## How a decision is made
 
